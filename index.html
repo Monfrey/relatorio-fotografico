@@ -150,7 +150,7 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 .icon svg{width:15px;height:15px}
 .photos{display:grid;grid-template-columns:1fr 1fr;gap:3mm;padding:3mm}
 .ph{min-width:0}
-.slot{position:relative;aspect-ratio:16/9;border-radius:1mm;overflow:hidden;background:var(--surface-2);cursor:pointer}
+.slot{position:relative;height:var(--ph,50.9mm);border-radius:1mm;overflow:hidden;background:var(--surface-2);cursor:pointer}
 .slot img{width:100%;height:100%;object-fit:cover;display:block}
 .slot.fit img{object-fit:contain;background:#fff}
 .slot .empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;border:1.5px dashed #C3D0E2;border-radius:1mm;color:var(--ink-2);font-size:12px;text-align:center;padding:10px}
@@ -241,7 +241,7 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
   html[data-view=fotos] .icon{width:46px;height:44px}
   html[data-view=fotos] .icon svg{width:19px;height:19px}
   html[data-view=fotos] .photos{grid-template-columns:minmax(0,1fr);gap:14px;padding:12px}
-  html[data-view=fotos] .slot{border-radius:6px}
+  html[data-view=fotos] .slot{border-radius:6px;height:auto;aspect-ratio:4/3}
   html[data-view=fotos] .slot.is-empty{aspect-ratio:auto;height:84px}
   html[data-view=fotos] .slot .empty{border-radius:6px;font-size:14px}
   html[data-view=fotos] .ph-foot{gap:10px;margin-top:4px}
@@ -280,6 +280,8 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
   .app{display:block}
   .main{padding:0;overflow:visible}
   .paper{zoom:1!important;width:auto;min-height:0;box-shadow:none;border-radius:0;padding:0;margin:0}
+  .r-foot{margin-top:0}
+  .item.pb{break-before:page;page-break-before:always}
   .slot.is-empty,.ph.is-empty .ph-foot{visibility:hidden}
   .item-d:empty::before,.cap:empty::before{content:""}
   .ph-foot.no-cap{display:none}
@@ -855,6 +857,7 @@ function setView(v){
   if(root.dataset.ready) viewY[root.dataset.view] = scrollY;
   root.dataset.view = v; root.dataset.ready = "1";
   document.querySelectorAll("[data-go]").forEach(b=>b.setAttribute("aria-selected", b.dataset.go===v));
+  if(v === "previa") applyPlan();
   if(mobile.matches){ fit(); scrollTo(0, viewY[v] || 0); }
 }
 document.querySelectorAll("[data-go]").forEach(b=>b.addEventListener("click", ()=>setView(b.dataset.go)));
@@ -1069,7 +1072,7 @@ function renderItems(){
     el.addEventListener("input", ()=>{ const v = el.innerText.trim(); state.items[+el.dataset.i].caps[+el.dataset.k] = v;
       el.parentElement.classList.toggle("no-cap", !v); save(); }); });
 }
-function render(){ renderItems(); validate(); fit(); }
+function render(){ renderItems(); applyPlan(); validate(); fit(); }
 
 $("#items").addEventListener("click", e=>{
   const rb = e.target.closest("[data-row]");
@@ -1233,7 +1236,34 @@ document.querySelectorAll(".logo-pick").forEach(l=>{
 /* as fontes padrão do PDF só têm os caracteres latinos: emoji e afins são retirados */
 const pdfTxt = s => String(s ?? "").normalize("NFC").replace(/\r/g,"").replace(/[\u00A0\u2000-\u200A\u202F]/g," ").replace(/[^\n\x20-\x7E\u00A1-\u00FF\u20AC\u201A-\u201E\u2020-\u2022\u2026\u2030\u2039\u203A\u2018-\u201D\u2013\u2014\u2122\u0152\u0153\u0160\u0161\u0178\u017D\u017E]/g,"");
 const pdfName = () => ["Relatório Fotográfico", state.header.obra, state.header.medicao && `Medição ${state.header.medicao}`, state.header.data].filter(Boolean).join(" - ").replace(/[\\/:*?"<>|\n]/g,"-");
-function buildPdf(){
+/* divide os itens em folhas: até 3 linhas de fotos por folha, com a altura das fotos ajustada para ocupar o espaço.
+   m = medidas de cada item em mm {hh: título, capH: legendas}; y0 = onde começam os itens na 1ª folha */
+const PER_PAGE = 3, PH_MAX = 67.9, PH_MIN = 36;
+function planPages(m, y0, slack){
+  const out = []; let i = 0, top = y0;
+  while(i < m.length){
+    let n = Math.min(PER_PAGE, m.length-i), ph;
+    for(;; n--){
+      const part = m.slice(i,i+n), foot = i+n === m.length ? 12 : 0;
+      ph = (285-top-slack-foot - 5*(n-1) - part.reduce((a,x)=>a+x.hh+x.capH+6,0))/n;
+      if(ph >= PH_MIN || n === 1) break;
+    }
+    if(ph < PH_MIN && top > 10 && i === 0){ out.push({page:true}); top = 10; continue; } /* 1ª folha sem espaço: começa na próxima */
+    ph = Math.max(25, Math.min(PH_MAX, ph));
+    for(let k=0;k<n;k++) out.push({i:i+k, ph, page:k===0 && i>0});
+    i += n; top = 10;
+  }
+  /* a quebra antes do 1º item vira uma marca nele mesmo */
+  return out.filter((x,k)=>{ if(x.i === undefined){ out[k+1].page = true; return false; } return true; });
+}
+/* aplica a mesma divisão à folha da tela e à impressão do computador */
+function applyPlan(){
+  try{
+    const els = document.querySelectorAll("#items .item");
+    buildPdf(true).forEach(p=>{ const e = els[p.i]; if(!e) return; e.style.setProperty("--ph", p.ph.toFixed(2)+"mm"); e.classList.toggle("pb", p.page); });
+  }catch(e){ console.error(e); }
+}
+function buildPdf(planOnly){
   const doc = new jspdf.jsPDF({unit:"mm",format:"a4",compress:true}), h = state.header;
   const L = 10, W = 190, R = L+W, BOTTOM = 297-12, PT = 25.4/72;
   let y = 10;
@@ -1243,7 +1273,7 @@ function buildPdf(){
   /* escreve linhas a partir do topo e devolve a altura usada */
   const put = (lines,x,top,pt,lh=1.35,align="left") => { const step = pt*PT*lh; lines.forEach((l,i)=>doc.text(l, x, top + step*i + step/2 + pt*PT*.35, {align})); return lines.length*step; };
   const logo = (img,x,top,mw,mh,right) => {
-    if(!img.getAttribute("src") || !img.complete || !img.naturalWidth) return 0;
+    if(planOnly || !img.getAttribute("src") || !img.complete || !img.naturalWidth) return 0;
     const sc = Math.min(mw/img.naturalWidth, mh/img.naturalHeight), w = img.naturalWidth*sc, hh = img.naturalHeight*sc;
     const c = document.createElement("canvas"); c.width = Math.round(w*16); c.height = Math.round(hh*16);
     const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0,0,c.width,c.height); g.drawImage(img,0,0,c.width,c.height);
@@ -1288,12 +1318,23 @@ function buildPdf(){
   font(7.5,false,INK3); put([$("#rCount").textContent], R, y+1, 7.5, 1.45, "right"); y += 10.5*PT*1.45+3;
 
   /* itens: um item nunca é dividido entre duas páginas */
-  const pw = (W-9)/2, ph = pw*9/16;
-  state.items.forEach((it,i)=>{
+  const pw = (W-9)/2;
+  const meas = state.items.map(it=>{
     font(9,true,INK); const d = wrap(it.desc, W-12-6.4), hh = Math.max(8, 4.8+d.length*9*PT*1.45);
     font(7.4,false,INK); const caps = [0,1].map(k=>it.photos[k] && it.caps[k] ? wrap(it.caps[k], pw-14) : []);
-    const n = Math.max(caps[0].length, caps[1].length), capH = n ? 1.4+n*7.4*PT*1.45 : 0, H = hh+3+ph+capH+3;
-    if(y+H > BOTTOM && y > 10){ doc.addPage(); y = 10; }
+    const n = Math.max(caps[0].length, caps[1].length), capH = n ? 1.4+n*7.4*PT*1.45 : 0;
+    return {d,hh,caps,capH};
+  });
+  /* no computador a folha é impressa pelo navegador: usa a altura real do cabeçalho na tela */
+  if(planOnly && !mobile.matches){
+    const a = $("#paper").getBoundingClientRect(), b = $("#items").getBoundingClientRect();
+    if(a.width) y = Math.max(y, (b.top-a.top)/(a.width/210) - 2);
+  }
+  const plan = planPages(meas, y, planOnly ? 4 : 0);
+  if(planOnly) return plan;
+  plan.forEach(({i,ph,page})=>{
+    const it = state.items[i], {d,hh,caps,capH} = meas[i], H = hh+3+ph+capH+3;
+    if(page){ doc.addPage(); y = 10; }
     doc.setFillColor("#F1F6FC"); doc.rect(L,y,W,hh,"F"); doc.setFillColor(ACC); doc.rect(L,y,12,hh,"F");
     doc.setDrawColor(LINE); doc.setLineWidth(.26); doc.line(L+12,y+hh,R,y+hh);
     font(9,true,"#FFFFFF"); put([String(i+1).padStart(2,"0")], L+6, y+(hh-9*PT*1.45)/2, 9, 1.45, "center");
@@ -1314,7 +1355,7 @@ function buildPdf(){
     y += H+5;
   });
 
-  if(y+8 > BOTTOM){ doc.addPage(); y = 10; }
+  if(y+4 > BOTTOM+1){ doc.addPage(); y = 10; }
   y += 1; doc.setDrawColor(LINE); doc.line(L,y,R,y); y += 3; font(7,false,INK3);
   put(wrap(h.contratada, 100).slice(0,1), L, y, 7); put(["Documento gerado pelo gerador de relatório fotográfico"], R, y, 7, 1.35, "right");
   const pages = doc.getNumberOfPages();
@@ -1375,7 +1416,7 @@ function doPrint(){
   }
   const prev = TITLE, h = state.header;
   document.title = ["Relatório Fotográfico", h.obra, h.medicao && `Medição ${h.medicao}`, h.data].filter(Boolean).join(" - ").replace(/[\\/:*?"<>|]/g,"-");
-  flush(); window.print(); setTimeout(()=>{ document.title = prev; }, touch.matches ? 60000 : 500);
+  applyPlan(); flush(); window.print(); setTimeout(()=>{ document.title = prev; }, touch.matches ? 60000 : 500);
 }
 $("#bPrint").onclick = doPrint; $("#mPrint").onclick = sharePdf;
 if(touch.matches){ $("#bPrint").onclick = sharePdf; $("#bPrint").title = "Compartilhar o relatório em PDF"; $("#bPrint").innerHTML = $("#mPrint").innerHTML; }
@@ -1383,7 +1424,7 @@ $("#alertGo").onclick = goMissing;
 document.addEventListener("keydown", e=>{
   if((e.ctrlKey||e.metaKey) && !e.altKey && e.key.toLowerCase()==="p"){ e.preventDefault(); doPrint(); }
 });
-addEventListener("beforeprint", ()=>{ if(!validate()){ showMissing = true; validate(); } });
+addEventListener("beforeprint", ()=>{ applyPlan(); if(!validate()){ showMissing = true; validate(); } });
 
 /* encaixe da folha na área de visualização */
 function fit(){
